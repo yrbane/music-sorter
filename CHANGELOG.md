@@ -5,6 +5,43 @@ Toutes les modifications notables de ce projet sont documentées dans ce fichier
 Le format s'inspire de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/)
 et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
+## 0.7.1 — 2026-12-13 · « Audit, robustesse & TLS pur Rust »
+
+### Corrigé
+- **Critique (perte de données sur `--rollback --apply`)** : après un retri sur
+  place (`source == destination`), `rollback::decide_action` traitait l'entrée
+  comme une copie (`DeleteDest`) et supprimait le fichier. Nouvelle variante
+  `RollbackAction::SameFile` : le fichier est préservé et seule l'entrée de
+  cache est nettoyée.
+- **Rollback cross-filesystem** : `MoveBack` utilise désormais un repli
+  copie + suppression si `rename(2)` échoue entre deux systèmes de fichiers.
+- **Build portable sans OpenSSL système** : `reqwest` bascule sur `rustls-tls`
+  (résout l'échec de compilation d'`openssl-sys` sur les systèmes équipés
+  d'OpenSSL 4.x).
+- **Encodage URL RFC 3986 & échappement Lucene** : les caractères spéciaux
+  (`&`, `#`, `%`, `+`, `/`, `"`, `\`) et UTF-8 dans les noms d'artistes/titres
+  ne cassent plus les requêtes MusicBrainz, Discogs et AcoustID.
+- **Pochette cohérente sur `existing_album`** : `musicbrainz::extract_release_id`
+  prend désormais en compte `existing_album` comme `parse_recording_response`,
+  évitant de télécharger la pochette d'un autre release.
+- **Client HTTP AcoustID partagé & rate-limité** : remplace l'instanciation d'un
+  `Client::new()` sans timeout à chaque lookup par un client partagé (timeout
+  10 s, User-Agent, pool de connexions) et un limiteur de débit (~3 req/s).
+- **Cohérence du cache sur remplacement (`CopyResult::Replaced`)** : redirection
+  systématique des références en base (`redirect_dest`), comme sur `Copied`.
+
+### Amélioré
+- **Qualité & CI** : zéro warning sous `cargo clippy --all-targets -- -D warnings`,
+  CI durcie avec `cargo fmt --all -- --check` et `clippy -D warnings`.
+- **Tests d'intégration instantanés** : exécution directe du binaire compilé
+  (`CARGO_BIN_EXE_music-sorter`) au lieu de `cargo run`.
+- **Documentation (`README.md`)** : mise à jour complète (flags
+  `--retry-unsorted`, `compilation_template`, `audio_dedup`, `{album_artist}`,
+  `_errors/`, tables SQLite, architecture et feuille de route).
+
+### Tests
+- 216 tests unitaires (+ 7) + 3 tests d'intégration.
+
 ## 0.7.0 — 2026-09-29 · « Compilations fiables & tags assainis »
 
 ### Corrigé

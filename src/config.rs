@@ -40,6 +40,7 @@ impl Config {
     }
 
     /// Parse une config depuis une chaîne TOML (pour les tests)
+    #[cfg(test)]
     pub fn from_str(content: &str) -> Result<Self> {
         let config: Config = toml::from_str(content)?;
         Ok(config)

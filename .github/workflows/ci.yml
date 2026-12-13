@@ -23,13 +23,14 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
+      - name: Formatage (rustfmt)
+        run: cargo fmt --all -- --check
+
       - name: Build (release)
         run: cargo build --release --locked --verbose
 
       - name: Tests
         run: cargo test --locked --verbose
 
-      # Clippy en information : n'échoue pas encore sur les warnings existants.
-      # Objectif à terme : passer en `-D warnings` une fois le nettoyage P1 fait.
-      - name: Clippy (informational)
-        run: cargo clippy --all-targets
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings

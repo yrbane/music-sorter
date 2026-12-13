@@ -1,6 +1,23 @@
 use std::thread;
 use std::time::Duration;
 
+/// Encode une chaîne en percent-encoding RFC 3986 (sûr pour les paramètres
+/// d'URL, y compris `&`, `#`, `%`, `+`, `/` et l'UTF-8 multi-octets).
+pub fn percent_encode(s: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0F) as usize] as char);
+        }
+    }
+    out
+}
+
 /// Plafond du délai d'attente imposé par un serveur (Retry-After) pour éviter
 /// de bloquer un worker trop longtemps.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);

@@ -1,6 +1,10 @@
 use anyhow::{Context, Result, bail};
 use std::path::Path;
 use std::process::Command;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use crate::rate_limiter::RateLimiter;
 
 #[derive(Debug, Clone)]
 pub struct FingerprintResult {
@@ -58,18 +62,48 @@ pub fn generate_or_cached(cache: &crate::cache::Cache, path: &Path) -> Result<Fi
     Ok(fp)
 }
 
-pub fn lookup_acoustid(api_key: &str, fingerprint: &FingerprintResult) -> Result<Option<String>> {
-    let url = format!(
-        "https://api.acoustid.org/v2/lookup?client={}&duration={}&fingerprint={}&meta=recordings",
-        api_key, fingerprint.duration, fingerprint.fingerprint
-    );
+/// Client HTTP partagé pour AcoustID (timeout, User-Agent, pool de connexions).
+fn acoustid_client() -> &'static reqwest::blocking::Client {
+    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .user_agent(concat!(
+                "music-sorter/",
+                env!("CARGO_PKG_VERSION"),
+                " (https://github.com/yrbane/music-sorter)"
+            ))
+            .timeout(Duration::from_secs(10))
+            .gzip(true)
+            .pool_max_idle_per_host(4)
+            .build()
+            .expect("Impossible de construire le client HTTP AcoustID")
+    })
+}
 
-    let client = reqwest::blocking::Client::new();
-    // Retry sur erreurs transitoires (429/5xx/réseau) ; AcoustID n'a pas de rate limiter dédié.
-    let response = match crate::retry::get_with_retry(None, || client.get(&url)) {
-        Some(r) => r,
-        None => return Ok(None),
-    };
+/// Limiteur de débit AcoustID (~3 req/s max selon les conditions de l'API).
+fn acoustid_rate_limiter() -> &'static RateLimiter {
+    static LIMITER: OnceLock<RateLimiter> = OnceLock::new();
+    LIMITER.get_or_init(|| RateLimiter::new(Duration::from_millis(350)))
+}
+
+fn build_lookup_url(api_key: &str, fingerprint: &FingerprintResult) -> String {
+    format!(
+        "https://api.acoustid.org/v2/lookup?client={}&duration={}&fingerprint={}&meta=recordings",
+        crate::retry::percent_encode(api_key),
+        fingerprint.duration,
+        crate::retry::percent_encode(&fingerprint.fingerprint)
+    )
+}
+
+pub fn lookup_acoustid(api_key: &str, fingerprint: &FingerprintResult) -> Result<Option<String>> {
+    let url = build_lookup_url(api_key, fingerprint);
+
+    let client = acoustid_client();
+    let response =
+        match crate::retry::get_with_retry(Some(acoustid_rate_limiter()), || client.get(&url)) {
+            Some(r) => r,
+            None => return Ok(None),
+        };
 
     let resp: serde_json::Value = response.json().context("Erreur parsing réponse AcoustID")?;
 
@@ -149,5 +183,20 @@ mod tests {
         let json = serde_json::json!({"status": "ok", "results": [{"score": 0.9}]});
         let result = parse_acoustid_response(&json);
         assert_eq!(result, None);
+    }
+
+    #[test]
+    fn test_build_lookup_url_encodes_params() {
+        let fp = FingerprintResult {
+            duration: 215,
+            fingerprint: "AQAA+test/fp=1".into(),
+        };
+        let url = build_lookup_url("my&key#1", &fp);
+        assert!(url.contains("client=my%26key%231"), "url = {url}");
+        assert!(url.contains("duration=215"), "url = {url}");
+        assert!(
+            url.contains("fingerprint=AQAA%2Btest%2Ffp%3D1"),
+            "url = {url}"
+        );
     }
 }

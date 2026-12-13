@@ -173,9 +173,9 @@ fn build_search_url(artist: &str, album: &str) -> String {
     )
 }
 
-/// Encode les caractères spéciaux pour les paramètres d'URL
+/// Encode les caractères spéciaux pour les paramètres d'URL (RFC 3986)
 fn url_encode(s: &str) -> String {
-    s.replace(' ', "+").replace('&', "%26").replace('?', "%3F")
+    crate::retry::percent_encode(s)
 }
 
 /// Parse la réponse de recherche Discogs
@@ -326,7 +326,7 @@ mod tests {
     #[test]
     fn test_build_search_url_excludes_token() {
         let url = build_search_url("Boards of Canada", "Geogaddi");
-        assert!(url.contains("artist=Boards+of+Canada"), "url = {url}");
+        assert!(url.contains("artist=Boards%20of%20Canada"), "url = {url}");
         assert!(url.contains("release_title=Geogaddi"), "url = {url}");
         assert!(url.contains("type=release"), "url = {url}");
         assert!(url.contains("per_page=5"), "url = {url}");
@@ -421,6 +421,19 @@ mod tests {
         assert_eq!(
             details.cover_url,
             Some("https://img.discogs.com/first.jpg".into())
+        );
+    }
+
+    #[test]
+    fn test_build_search_url_encodes_special_chars_and_utf8() {
+        let url = build_search_url("Florence + The Machine", "100% #1 Björk");
+        assert!(
+            url.contains("artist=Florence%20%2B%20The%20Machine"),
+            "url = {url}"
+        );
+        assert!(
+            url.contains("release_title=100%25%20%231%20Bj%C3%B6rk"),
+            "url = {url}"
         );
     }
 }

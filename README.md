@@ -17,7 +17,7 @@
 [![Rust](https://img.shields.io/badge/Rust-1.85%2B-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Edition](https://img.shields.io/badge/edition-2024-blue)](https://doc.rust-lang.org/edition-guide/)
 [![Build](https://img.shields.io/badge/build-cargo-green?logo=rust)](https://doc.rust-lang.org/cargo/)
-[![Version](https://img.shields.io/badge/version-0.7.0-lightgrey)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.7.1-lightgrey)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-à%20définir-red)](#-licence)
 
 *Un binaire, zéro base de données externe, une bibliothèque impeccablement organisée.*
@@ -70,13 +70,13 @@ Le traitement est **parallélisé** ([rayon](https://github.com/rayon-rs/rayon))
 |---|---|---|
 | 🔎 | **Identification multi-sources** | Tags → AcoustID → MusicBrainz → Discogs, avec repli intelligent |
 | 🏷️ | **Correction de tags** | Réécrit les métadonnées canoniques dans les fichiers (`--fix-tags`) |
-| 🖼️ | **Pochettes** | Récupération automatique via Cover Art Archive |
-| 📁 | **Nommage configurable** | Template de chemin personnalisable (`{artist}`, `{album}`, `{year}`…) |
+| 🖼️ | **Pochettes** | Embarquées → locales (`cover.jpg`/`folder.jpg`…) → Cover Art Archive / Discogs, écrites dans les tags et en `cover.jpg` |
+| 📁 | **Nommage configurable** | Templates de chemin personnalisables (`naming_template` & `compilation_template`) |
 | ⚡ | **Traitement parallèle** | `--workers N` grâce à rayon |
 | 💾 | **Cache SQLite** | Ré-exécutions instantanées, cache API à TTL (30 j par défaut) |
-| 🧬 | **Détection de doublons** | Par hash de contenu, inter-fichiers |
+| 🧬 | **Déduplication contenu & acoustique** | Par hash SHA-256 et par empreinte AcoustID (conserve le meilleur bitrate, corbeille l'autre) |
 | 🥇 | **Résolution de conflits** | En cas de doublon logique, conserve le **meilleur bitrate** |
-| 🚧 | **Quarantaine `_review/`** | Les matchs de faible confiance sont isolés au lieu d'être mal rangés |
+| 🚧 | **Quarantaine `_review/` & `_errors/`** | Matchs faibles isolés dans `_review/`, fichiers illisibles/en erreur dans `_errors/` |
 | 📥 | **Zone `_unsorted/`** | Les fichiers non identifiés conservent leur arborescence relative |
 | 🔄 | **Rollback complet** | Annule les opérations passées depuis le cache (`--rollback --apply`) |
 | ⏯️ | **Reprise & Ctrl-C propre** | Interruption sûre + `--resume` |
@@ -108,6 +108,7 @@ Les dossiers de service `_unsorted/`, `_review/` et `_errors/` ne sont jamais re
    dossier destination  ──▶   Artiste - Année - Album/NN - Titre.ext
    (~/Music)                  _review/     (confiance faible)
                              _unsorted/    (non identifié)
+                             _errors/      (fichier illisible ou en erreur)
 ```
 
 Chaque décision est journalisée dans un cache SQLite : sources traitées, réponses API, empreintes, pochettes, index de contenu pour la déduplication.
@@ -117,7 +118,7 @@ Chaque décision est journalisée dans un cache SQLite : sources traitées, rép
 ## 📦 Prérequis
 
 - **[Rust](https://rustup.rs/) ≥ 1.85** (edition 2024) et Cargo.
-- Un **compilateur C** (SQLite est compilé en *bundled*, `reqwest` s'appuie sur la stack TLS système).
+- Un **compilateur C** (SQLite est compilé en *bundled* ; TLS est géré en pur Rust via `rustls`, sans dépendance OpenSSL système).
 - **[Chromaprint](https://acoustid.org/chromaprint) (`fpcalc`)** — *optionnel mais recommandé* : active le fingerprinting AcoustID. Sans lui, l'identification se limite aux tags et à la recherche texte.
 
   ```bash
@@ -199,11 +200,13 @@ cache_enabled      = true       # défaut : true
 api_cache_ttl_days = 30         # durée de vie du cache API (défaut : 30)
 
 # --- Organisation ---
-naming_template   = "{artist} - {year} - {album}/{track} - {title}"
-unsorted_ttl_days = 30          # re-tente les _unsorted après ce délai
-quarantine_enabled = true       # route les matchs faibles vers _review/
-dedup_enabled      = true       # détecte les doublons par hash de contenu
-fix_tags           = false      # réécrit les tags canoniques sur match sûr
+naming_template      = "{album_artist} - {year} - {album}/{track} - {title}"
+compilation_template = "{album_artist} - {year} - {album}/{track} - {artist} - {title}"
+unsorted_ttl_days    = 30       # re-tente les _unsorted après ce délai
+quarantine_enabled   = true     # route les matchs faibles vers _review/
+dedup_enabled        = true     # détecte les doublons par hash de contenu
+audio_dedup          = true     # dédup acoustique via AcoustID (meilleur bitrate conservé)
+fix_tags             = false    # réécrit les tags canoniques sur match sûr
 ```
 
 ### Où obtenir les clés ?
@@ -232,6 +235,7 @@ music-sorter [OPTIONS]
 | `--fix-tags` | Réécrit les tags canoniques dans les fichiers sur match sûr |
 | `--dry-run` | Simule sans rien copier/déplacer |
 | `--resume` | Reprend après interruption (skip aussi les `_unsorted` déjà vus, ignore le TTL) |
+| `--retry-unsorted` | Force la re-tentative des fichiers marqués `_unsorted` dans le cache |
 | `--list-processed` | Liste les entrées du cache (source → destination) puis quitte |
 | `--list-unsorted` | Liste les fichiers non rangés avec leur raison puis quitte |
 | `--rollback` | Défait les opérations passées (dry-run par défaut) |
@@ -256,12 +260,16 @@ music-sorter --target ~/Music --rollback --apply      # exécute le rollback
 
 Le chemin de destination est piloté par un template. Séparateur `/` = sous-dossiers.
 
-**Placeholders disponibles :** `{artist}` · `{album}` · `{title}` · `{year}` · `{track}` (zero-paddé sur 2) · `{genre}`.
+**Placeholders disponibles :** `{artist}` · `{album_artist}` (repli sur `{artist}`) · `{album}` · `{title}` · `{year}` · `{track}` (zero-paddé sur 2) · `{genre}`.
 
-**Défaut :**
+**Défauts :**
 
 ```
-{artist} - {year} - {album}/{track} - {title}
+# Albums classiques (naming_template)
+{album_artist} - {year} - {album}/{track} - {title}
+
+# Compilations (compilation_template)
+{album_artist} - {year} - {album}/{track} - {artist} - {title}
 ```
 
 **Exemples de templates :**
@@ -281,13 +289,18 @@ naming_template = "{genre}/{artist}/{album}/{track} - {title}"
 ```
 ~/Music/
 ├── Daft Punk - 2001 - Discovery/
+│   ├── cover.jpg
 │   ├── 01 - One More Time.mp3
 │   └── 02 - Aerodynamic.mp3
+├── Various Artists - 2009 - Warp20 (Chosen)/
+│   └── 03 - Boards of Canada - Roygbiv.flac
 ├── _review/                      # 🚧 matchs de faible confiance à valider
 │   └── Artiste incertain - 2019 - Album/…
 ├── _unsorted/                    # ⚠️ non identifiés (arborescence source préservée)
 │   └── best of 2024/disc 1/unknown.mp3
-└── …
+├── _errors/                      # ❌ fichiers illisibles/corrompus isolés en --move
+│   └── corrupt.mp3
+└── .music-sorter.db              # 💾 cache SQLite local
 ```
 
 En fin de traitement, un **récapitulatif coloré** s'affiche :
@@ -321,14 +334,16 @@ La quarantaine `_review/` évite de polluer la bibliothèque avec des rangements
 
 ## 💾 Le cache
 
-Une base **SQLite** (dans le répertoire de données de l'app) mémorise :
+Une base **SQLite** (`<target>/.music-sorter.db`, en mode WAL) mémorise :
 
 - `processed_files` — sources déjà traitées (status, destination, note) → **skip instantané** ;
-- `api_cache` — réponses MusicBrainz/Discogs avec TTL ;
-- `fingerprint_cache` — empreintes AcoustID calculées ;
+- `api_cache` — réponses MusicBrainz / Discogs / AcoustID avec TTL ;
+- `fingerprint_cache` — empreintes Chromaprint calculées ;
 - `cover_cache` — pochettes téléchargées ;
-- `content_index` — hash de contenu pour la déduplication ;
-- `artists` — registre des noms canoniques.
+- `content_index` — hash de contenu SHA-256 pour la déduplication ;
+- `acoustic_index` — meilleur exemplaire conservé par enregistrement AcoustID ;
+- `artists` — registre des noms d'artistes canoniques (casse + article `The` unifiés) ;
+- `albums` — registre des albums (casse unifiée + année la plus ancienne).
 
 ➡️ Une deuxième exécution sur la même source est quasi instantanée. Désactivable via `cache_enabled = false`.
 
@@ -349,8 +364,9 @@ Projet Rust modulaire (~4 900 lignes) :
 | `fingerprint.rs` | Empreintes via `fpcalc` + lookup AcoustID |
 | `tags.rs` | Lecture/écriture des métadonnées (lofty) |
 | `organizer.rs` | Rendu du template, calcul du chemin, `_review`/`_unsorted` |
-| `cache.rs` | Couche SQLite (rusqlite) |
-| `rollback.rs` | Listing & annulation |
+| `cache.rs` / `cache_keys.rs` | Couche SQLite (rusqlite) & clés de hachage / cache |
+| `artist_registry.rs` / `album_group.rs` | Registres de casse d'artistes et d'albums (année la plus ancienne) |
+| `rollback.rs` | Listing & annulation sécurisée |
 | `title_cleaner.rs` | Nettoyage des titres pour améliorer le taux de match |
 | `tag_normalizer.rs` | Assainissement des tags avant rangement (extension dans le titre, artiste caché, préfixe catalogue…) |
 | `rate_limiter.rs` / `retry.rs` | Respect des quotas API + retries |
@@ -363,11 +379,11 @@ Projet Rust modulaire (~4 900 lignes) :
 ## 🧑‍💻 Développement
 
 ```bash
-cargo build                 # build debug
-cargo build --release       # build optimisé
-cargo test                  # suite de tests (unitaires + intégration)
-cargo clippy --all-targets  # lint
-cargo fmt                   # formatage
+cargo build                              # build debug
+cargo build --release                    # build optimisé
+cargo test                               # suite de tests (unitaires + intégration)
+cargo clippy --all-targets -- -D warnings # lint strict
+cargo fmt --all -- --check               # vérification du formatage
 ```
 
 Tests unitaires embarqués dans chaque module + `tests/integration_test.rs`.
@@ -376,15 +392,15 @@ Tests unitaires embarqués dans chaque module + `tests/integration_test.rs`.
 
 ## 🗺️ Feuille de route
 
-**Robustesse (prioritaire)**
+**Déjà livré**
 
-- [ ] **Retries réseau réels** : câbler le back-off exponentiel sur tous les appels API + respect de `Retry-After` (429).
+- [x] **Retries réseau réels** : backoff exponentiel sur tous les appels API + respect de `Retry-After` (429).
+- [x] **Pochette embarquée & locale** : réutilisation des pochettes locales, écriture dans les tags et en `cover.jpg`.
+- [x] **Détection de doublons acoustiques** : même enregistrement via AcoustID, meilleur bitrate conservé.
+
+**À venir**
+
 - [ ] **Rapport `--report out.json`** : export JSON/CSV du plan de déplacements avant application.
-
-**Fonctionnalités**
-
-- [ ] **Pochette embarquée** dans les tags (pas seulement déposée sur disque).
-- [ ] **Détection de doublons acoustiques** (même morceau ré-encodé) via l'empreinte AcoustID, au-delà du hash exact.
 - [ ] **`--watch`** : surveille la source et range à la volée (tri incrémental).
 - [ ] **Sous-commandes** (`music-sorter sort | rollback | list | doctor`) plutôt que des flags booléens.
 - [ ] **Interface interactive** pour valider la file `_review/` au clavier.

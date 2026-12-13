@@ -75,7 +75,7 @@ impl MusicBrainzClient {
         ));
         if let Some(json_str) = cache.lookup_api("mb_lookup", &key, ttl_secs)? {
             let json: serde_json::Value = serde_json::from_str(&json_str)?;
-            let release_id = extract_release_id(&json);
+            let release_id = extract_release_id(&json, existing_album);
             return Ok(
                 parse_recording_response(&json, existing_album).map(|info| (info, release_id))
             );
@@ -98,7 +98,7 @@ impl MusicBrainzClient {
             return Ok(Some(hit));
         }
 
-        let query = format!("artist:\"{}\" AND recording:\"{}\"", artist, title);
+        let query = build_search_query(artist, title);
         let encoded = url_encode(&query);
         let url = format!("{}/recording/?query={}&fmt=json&limit=5", BASE_URL, encoded);
         let response = match crate::retry::get_with_retry(Some(&self.rate_limiter), || {
@@ -151,22 +151,33 @@ impl MusicBrainzClient {
         ));
         cache.record_api("mb_lookup", &key, &body)?;
         let json: serde_json::Value = serde_json::from_str(&body)?;
-        let release_id = extract_release_id(&json);
+        let release_id = extract_release_id(&json, existing_album);
         Ok(parse_recording_response(&json, existing_album).map(|info| (info, release_id)))
     }
 }
 
-/// Encode une URL en remplaçant les caractères spéciaux
-fn url_encode(s: &str) -> String {
-    s.replace(' ', "%20")
-        .replace('"', "%22")
-        .replace(':', "%3A")
+/// Construit la requête Lucene MusicBrainz en échappant `\` et `"`.
+fn build_search_query(artist: &str, title: &str) -> String {
+    let escape = |s: &str| s.replace('\\', r"\\").replace('"', r#"\""#);
+    format!(
+        "artist:\"{}\" AND recording:\"{}\"",
+        escape(artist),
+        escape(title)
+    )
 }
 
-/// Extrait le release_id du meilleur release
-pub fn extract_release_id(resp: &serde_json::Value) -> Option<String> {
+/// Encode une URL en percent-encoding RFC 3986
+fn url_encode(s: &str) -> String {
+    crate::retry::percent_encode(s)
+}
+
+/// Extrait le release_id du meilleur release (en tenant compte de l'album existant)
+pub fn extract_release_id(
+    resp: &serde_json::Value,
+    existing_album: Option<&str>,
+) -> Option<String> {
     let releases = resp["releases"].as_array()?;
-    let best = pick_best_release(releases, None)?;
+    let best = pick_best_release(releases, existing_album)?;
     best["id"].as_str().map(|s| s.to_string())
 }
 
@@ -176,12 +187,11 @@ fn score_release(release: &serde_json::Value, existing_album: Option<&str>) -> i
     let mut score: i32 = 0;
 
     // Correspondance avec l'album existant dans les tags → priorité absolue
-    if let Some(existing) = existing_album {
-        if let Some(title) = release["title"].as_str() {
-            if title.to_lowercase() == existing.to_lowercase() {
-                score += 100;
-            }
-        }
+    if let Some(existing) = existing_album
+        && let Some(title) = release["title"].as_str()
+        && title.to_lowercase() == existing.to_lowercase()
+    {
+        score += 100;
     }
 
     // Type du release-group
@@ -357,7 +367,7 @@ mod tests {
         assert_eq!(info.total_tracks, Some(23));
         assert_eq!(info.genre, Some("electronic".into()));
 
-        let release_id = extract_release_id(&json);
+        let release_id = extract_release_id(&json, None);
         assert_eq!(release_id, Some("release-123".into()));
     }
 
@@ -470,7 +480,7 @@ mod tests {
     #[test]
     fn test_extract_release_id() {
         let json = serde_json::json!({"releases": [{"id": "abc-123", "release-group": {"primary-type": "Album"}, "status": "Official"}]});
-        assert_eq!(extract_release_id(&json), Some("abc-123".into()));
+        assert_eq!(extract_release_id(&json, None), Some("abc-123".into()));
     }
 
     #[test]
@@ -560,5 +570,45 @@ mod tests {
         });
         let info = extract_from_release(&release, None, None, None);
         assert!(info.is_compilation);
+    }
+
+    #[test]
+    fn test_url_encode_special_chars_and_utf8() {
+        assert_eq!(url_encode("Simon & Garfunkel"), "Simon%20%26%20Garfunkel");
+        assert_eq!(
+            url_encode("Song #2 (100% + 1)"),
+            "Song%20%232%20%28100%25%20%2B%201%29"
+        );
+        assert_eq!(url_encode("Björk"), "Bj%C3%B6rk");
+    }
+
+    #[test]
+    fn test_build_search_query_escapes_lucene_quotes_and_backslash() {
+        let q = build_search_query(r#"A\B"#, r#"Track 12" Mix"#);
+        assert_eq!(q, r#"artist:"A\\B" AND recording:"Track 12\" Mix""#);
+    }
+
+    #[test]
+    fn test_extract_release_id_prefers_existing_album() {
+        let json = serde_json::json!({
+            "releases": [
+                {
+                    "title": "Music Has the Right to Children",
+                    "id": "album-1",
+                    "release-group": {"primary-type": "Album"},
+                    "status": "Official"
+                },
+                {
+                    "title": "Warp20 (Chosen)",
+                    "id": "comp-2",
+                    "release-group": {"primary-type": "Album", "secondary-types": ["Compilation"]},
+                    "status": "Official"
+                }
+            ]
+        });
+        assert_eq!(
+            extract_release_id(&json, Some("Warp20 (Chosen)")),
+            Some("comp-2".into())
+        );
     }
 }

@@ -127,23 +127,23 @@ pub fn write_tags(path: &Path, info: &TrackInfo, overwrite: bool) -> Result<()> 
         }
 
         // Intègre la pochette si le tag n'en a pas et que info en a une
-        if tag.pictures().is_empty() {
-            if let Some(cover_data) = &info.cover_art {
-                // Détecte JPEG (0xFF 0xD8) ou PNG par défaut
-                let mime_type = if cover_data.starts_with(&[0xFF, 0xD8]) {
-                    MimeType::Jpeg
-                } else {
-                    MimeType::Png
-                };
+        if tag.pictures().is_empty()
+            && let Some(cover_data) = &info.cover_art
+        {
+            // Détecte JPEG (0xFF 0xD8) ou PNG par défaut
+            let mime_type = if cover_data.starts_with(&[0xFF, 0xD8]) {
+                MimeType::Jpeg
+            } else {
+                MimeType::Png
+            };
 
-                let picture = Picture::new_unchecked(
-                    PictureType::CoverFront,
-                    Some(mime_type),
-                    None,
-                    cover_data.clone(),
-                );
-                tag.push_picture(picture);
-            }
+            let picture = Picture::new_unchecked(
+                PictureType::CoverFront,
+                Some(mime_type),
+                None,
+                cover_data.clone(),
+            );
+            tag.push_picture(picture);
         }
     }
 
@@ -210,7 +210,7 @@ fn strip_track_prefix(s: &str) -> &str {
         return s;
     }
     let rest = &trimmed[digits_end..];
-    let after = rest.trim_start_matches(|c: char| c == '.' || c == '-' || c == ' ' || c == '_');
+    let after = rest.trim_start_matches(['.', '-', ' ', '_']);
     if after.len() < rest.len() && !after.is_empty() {
         after
     } else {
@@ -238,15 +238,14 @@ pub fn parse_folder_metadata(path: &Path) -> (Option<String>, Option<u32>, Optio
 
     // Pattern 1 : « Artist - Year - Album » (year = 4 chiffres entre 1900 et 2100)
     let triple: Vec<&str> = parent_name.splitn(3, " - ").collect();
-    if triple.len() == 3 {
-        if let Ok(year) = triple[1].trim().parse::<u32>() {
-            if (1900..=2100).contains(&year) {
-                let artist = triple[0].trim().to_string();
-                let album = triple[2].trim().to_string();
-                if !artist.is_empty() && !album.is_empty() {
-                    return (Some(artist), Some(year), Some(album));
-                }
-            }
+    if triple.len() == 3
+        && let Ok(year) = triple[1].trim().parse::<u32>()
+        && (1900..=2100).contains(&year)
+    {
+        let artist = triple[0].trim().to_string();
+        let album = triple[2].trim().to_string();
+        if !artist.is_empty() && !album.is_empty() {
+            return (Some(artist), Some(year), Some(album));
         }
     }
 
