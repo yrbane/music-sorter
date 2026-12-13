@@ -44,10 +44,10 @@ fn resolve_existing_folder(target: &Path, proposed: &str) -> String {
     let proposed_lower = proposed.to_lowercase();
     if let Ok(entries) = std::fs::read_dir(target) {
         for entry in entries.flatten() {
-            if let Some(name) = entry.file_name().to_str() {
-                if name.to_lowercase() == proposed_lower {
-                    return name.to_string();
-                }
+            if let Some(name) = entry.file_name().to_str()
+                && name.to_lowercase() == proposed_lower
+            {
+                return name.to_string();
             }
         }
     }

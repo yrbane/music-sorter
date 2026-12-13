@@ -127,10 +127,10 @@ impl Enricher {
 
         // Pochette locale : si pas de pochette embarquée, réutiliser une image du
         // dossier (folder.jpg/cover.jpg…). Priorité embarqué > local > API.
-        if info.cover_art.is_none() {
-            if let Some(parent) = path.parent() {
-                info.cover_art = crate::coverart::find_local_cover(parent);
-            }
+        if info.cover_art.is_none()
+            && let Some(parent) = path.parent()
+        {
+            info.cover_art = crate::coverart::find_local_cover(parent);
         }
 
         if info.has_full_metadata() {
@@ -178,12 +178,11 @@ impl Enricher {
         }
 
         // Étape 4 : pochette via Cover Art Archive
-        if info.cover_art.is_none() {
-            if let Some(ref rid) = release_id {
-                if let Ok(Some(cover)) = self.coverart.fetch_cover_cached(&self.cache, rid) {
-                    info.cover_art = Some(cover);
-                }
-            }
+        if info.cover_art.is_none()
+            && let Some(ref rid) = release_id
+            && let Ok(Some(cover)) = self.coverart.fetch_cover_cached(&self.cache, rid)
+        {
+            info.cover_art = Some(cover);
         }
 
         // Étape 5 : fallback Discogs si les infos sont incomplètes ou la pochette manquante
@@ -194,41 +193,40 @@ impl Enricher {
                 let artist = info.artist.as_deref().unwrap_or("");
                 let album = info.album.as_deref().unwrap_or("");
 
-                if !artist.is_empty() && !album.is_empty() {
-                    if let Ok(Some((discogs_info, resource_url))) = discogs
+                if !artist.is_empty()
+                    && !album.is_empty()
+                    && let Ok(Some((discogs_info, resource_url))) = discogs
                         .search_release_with_cache(
                             &self.cache,
                             artist,
                             album,
                             self.api_cache_ttl_secs,
                         )
+                {
+                    info.merge(&discogs_info);
+
+                    if let Some(ref url) = resource_url
+                        && let Ok(Some(details)) = discogs.get_release_details_with_cache(
+                            &self.cache,
+                            url,
+                            self.api_cache_ttl_secs,
+                        )
                     {
-                        info.merge(&discogs_info);
+                        // Préférer le nom canonique Discogs pour artiste et album
+                        let details_info = TrackInfo {
+                            artist: details.artist,
+                            album: details.album,
+                            year: details.year,
+                            genre: details.genre,
+                            ..Default::default()
+                        };
+                        override_from_db(&mut info, &details_info);
 
-                        if let Some(ref url) = resource_url {
-                            if let Ok(Some(details)) = discogs.get_release_details_with_cache(
-                                &self.cache,
-                                url,
-                                self.api_cache_ttl_secs,
-                            ) {
-                                // Préférer le nom canonique Discogs pour artiste et album
-                                let details_info = TrackInfo {
-                                    artist: details.artist,
-                                    album: details.album,
-                                    year: details.year,
-                                    genre: details.genre,
-                                    ..Default::default()
-                                };
-                                override_from_db(&mut info, &details_info);
-
-                                if info.cover_art.is_none() {
-                                    if let Some(ref cover_url) = details.cover_url {
-                                        if let Ok(cover_data) = discogs.fetch_image(cover_url) {
-                                            info.cover_art = Some(cover_data);
-                                        }
-                                    }
-                                }
-                            }
+                        if info.cover_art.is_none()
+                            && let Some(ref cover_url) = details.cover_url
+                            && let Ok(cover_data) = discogs.fetch_image(cover_url)
+                        {
+                            info.cover_art = Some(cover_data);
                         }
                     }
                 }

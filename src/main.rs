@@ -29,7 +29,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-/// Options de run propagées à chaque worker (évite des signatures à rallonge).
+/// Contexte partagé entre tous les workers pendant un run.
+struct RunContext<'a> {
+    enricher: &'a Enricher,
+    cache: &'a Arc<cache::Cache>,
+    source: &'a std::path::Path,
+    target: &'a std::path::Path,
+    opts: &'a Arc<RunOptions>,
+    bar: &'a Arc<ProgressBar>,
+}
 struct RunOptions {
     do_move: bool,
     dry_run: bool,
@@ -166,28 +174,20 @@ fn main() -> Result<()> {
         interrupted,
     });
 
+    let ctx = RunContext {
+        enricher: &enricher,
+        cache: &cache,
+        source: &args.source,
+        target: &args.target,
+        opts: &opts,
+        bar: &bar,
+    };
+
     let started = Instant::now();
     let results: Vec<ProcessResult> = if args.workers > 1 {
-        process_parallel(
-            &files,
-            &enricher,
-            &cache,
-            &args.source,
-            &args.target,
-            &opts,
-            args.workers,
-            &bar,
-        )
+        process_parallel(&files, &ctx, args.workers)
     } else {
-        process_sequential(
-            &files,
-            &enricher,
-            &cache,
-            &args.source,
-            &args.target,
-            &opts,
-            &bar,
-        )
+        process_sequential(&files, &ctx)
     };
     let elapsed = started.elapsed();
     bar.finish_and_clear();
@@ -208,30 +208,14 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn process_sequential(
-    files: &[std::path::PathBuf],
-    enricher: &Enricher,
-    cache: &Arc<cache::Cache>,
-    source: &std::path::Path,
-    target: &std::path::Path,
-    opts: &Arc<RunOptions>,
-    bar: &Arc<ProgressBar>,
-) -> Vec<ProcessResult> {
-    files
-        .iter()
-        .map(|file| process_file(file, enricher, cache, source, target, opts, bar))
-        .collect()
+fn process_sequential(files: &[std::path::PathBuf], ctx: &RunContext<'_>) -> Vec<ProcessResult> {
+    files.iter().map(|file| process_file(file, ctx)).collect()
 }
 
 fn process_parallel(
     files: &[std::path::PathBuf],
-    enricher: &Enricher,
-    cache: &Arc<cache::Cache>,
-    source: &std::path::Path,
-    target: &std::path::Path,
-    opts: &Arc<RunOptions>,
+    ctx: &RunContext<'_>,
     workers: usize,
-    bar: &Arc<ProgressBar>,
 ) -> Vec<ProcessResult> {
     use rayon::prelude::*;
 
@@ -243,20 +227,20 @@ fn process_parallel(
     pool.install(|| {
         files
             .par_iter()
-            .map(|file| process_file(file, enricher, cache, source, target, opts, bar))
+            .map(|file| process_file(file, ctx))
             .collect()
     })
 }
 
-fn process_file(
-    file: &std::path::Path,
-    enricher: &Enricher,
-    cache: &Arc<cache::Cache>,
-    source: &std::path::Path,
-    target: &std::path::Path,
-    opts: &Arc<RunOptions>,
-    bar: &Arc<ProgressBar>,
-) -> ProcessResult {
+fn process_file(file: &std::path::Path, ctx: &RunContext<'_>) -> ProcessResult {
+    let RunContext {
+        enricher,
+        cache,
+        source,
+        target,
+        opts,
+        bar,
+    } = *ctx;
     // Interruption (Ctrl-C) : on arrête net sans traiter ni enregistrer.
     if opts.interrupted.load(Ordering::SeqCst) {
         return ProcessResult::Interrupted {
@@ -295,40 +279,38 @@ fn process_file(
 
     // Skip total via cache : organized/conflict toujours skip ; unsorted skip seulement
     // pendant unsorted_ttl_days pour laisser une chance que MusicBrainz s'enrichisse.
-    if let Some(mt) = mtime {
-        if let Ok(Some((status, dest_opt, last_seen))) =
+    if let Some(mt) = mtime
+        && let Ok(Some((status, dest_opt, last_seen))) =
             cache.lookup_processed(&source_str, mt, size)
-        {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
-            let age_secs = now - last_seen;
+    {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let age_secs = now - last_seen;
 
-            if should_skip_cached(
-                &status,
-                age_secs,
-                opts.unsorted_ttl_days,
-                opts.resume,
-                opts.retry_unsorted,
-            ) {
-                if let Some(d) = dest_opt {
-                    let dest_pb = std::path::PathBuf::from(d);
-                    if dest_pb.exists() {
-                        // Copie source déjà organisée (ancien run en mode copie) :
-                        // en --move on la met à la corbeille pour vider la source.
-                        // Garde-fou retri sur place : ne jamais trasher un fichier
-                        // qui EST déjà sa propre destination.
-                        let is_self = file.canonicalize().ok() == dest_pb.canonicalize().ok();
-                        if !is_self && should_trash_redundant_source(&status, opts.do_move, true) {
-                            let _ = trash::delete(file);
-                        }
-                        return ProcessResult::CachedSkip {
-                            from: file.to_path_buf(),
-                            to: dest_pb,
-                        };
-                    }
+        if should_skip_cached(
+            &status,
+            age_secs,
+            opts.unsorted_ttl_days,
+            opts.resume,
+            opts.retry_unsorted,
+        ) && let Some(d) = dest_opt
+        {
+            let dest_pb = std::path::PathBuf::from(d);
+            if dest_pb.exists() {
+                // Copie source déjà organisée (ancien run en mode copie) :
+                // en --move on la met à la corbeille pour vider la source.
+                // Garde-fou retri sur place : ne jamais trasher un fichier
+                // qui EST déjà sa propre destination.
+                let is_self = file.canonicalize().ok() == dest_pb.canonicalize().ok();
+                if !is_self && should_trash_redundant_source(&status, opts.do_move, true) {
+                    let _ = trash::delete(file);
                 }
+                return ProcessResult::CachedSkip {
+                    from: file.to_path_buf(),
+                    to: dest_pb,
+                };
             }
         }
     }
@@ -339,32 +321,32 @@ fn process_file(
     let content_hash: Option<String> = if opts.dedup && !opts.dry_run {
         match cache_keys::content_hash(file) {
             Ok(h) => {
-                if let Ok(Some(existing)) = cache.lookup_content(&h) {
-                    if is_content_duplicate(&existing, file) {
-                        bar.println(format!(
-                            "  {} {} — doublon de {}",
-                            "⧉".cyan().bold(),
-                            filename,
-                            existing
-                        ));
-                        let of = std::path::PathBuf::from(&existing);
-                        if opts.do_move {
-                            let _ = std::fs::remove_file(file);
-                        }
-                        if let Some(mt) = mtime {
-                            let _ = cache.record_processed(
-                                &source_str,
-                                mt,
-                                size,
-                                Some(&existing),
-                                "organized",
-                            );
-                        }
-                        return ProcessResult::Duplicate {
-                            from: file.to_path_buf(),
-                            of,
-                        };
+                if let Ok(Some(existing)) = cache.lookup_content(&h)
+                    && is_content_duplicate(&existing, file)
+                {
+                    bar.println(format!(
+                        "  {} {} — doublon de {}",
+                        "⧉".cyan().bold(),
+                        filename,
+                        existing
+                    ));
+                    let of = std::path::PathBuf::from(&existing);
+                    if opts.do_move {
+                        let _ = std::fs::remove_file(file);
                     }
+                    if let Some(mt) = mtime {
+                        let _ = cache.record_processed(
+                            &source_str,
+                            mt,
+                            size,
+                            Some(&existing),
+                            "organized",
+                        );
+                    }
+                    return ProcessResult::Duplicate {
+                        from: file.to_path_buf(),
+                        of,
+                    };
                 }
                 Some(h)
             }
@@ -590,32 +572,19 @@ fn process_file(
                     to: dest,
                 }
             } else {
-                if let Some(mt) = mtime {
-                    let _ = cache.record_processed(
-                        &source_str,
-                        mt,
-                        size,
-                        Some(&dest.to_string_lossy()),
-                        "organized",
-                    );
-                }
-                if let Some(h) = &content_hash {
-                    let _ = cache.record_content(h, &dest.to_string_lossy());
-                }
-                if let Some((fp_key, q)) = &acoustic {
-                    let _ = cache.upsert_acoustic(fp_key, &dest.to_string_lossy(), *q);
-                }
-                if let Some(old) = &replaced_dest {
-                    let _ = cache.redirect_dest(old, &dest.to_string_lossy());
-                }
-                // Retri sur place : si la source était elle-même une destination
-                // enregistrée (renommage), toutes ses références suivent.
-                if *file != dest {
-                    let _ = cache.redirect_dest(&source_str, &dest.to_string_lossy());
-                }
-                if let (Some(parent), Some(cover)) = (dest.parent(), &info.cover_art) {
-                    coverart::write_album_cover(parent, cover);
-                }
+                record_stored_file(
+                    cache,
+                    file,
+                    &source_str,
+                    mtime,
+                    size,
+                    &dest,
+                    "organized",
+                    content_hash.as_deref(),
+                    acoustic.as_ref(),
+                    replaced_dest.as_deref(),
+                    info.cover_art.as_deref(),
+                );
                 ProcessResult::Organized {
                     from: file.to_path_buf(),
                     to: dest,
@@ -635,24 +604,19 @@ fn process_file(
                 filename,
                 bitrate
             ));
-            if let Some(mt) = mtime {
-                let _ = cache.record_processed(
-                    &source_str,
-                    mt,
-                    size,
-                    Some(&dest.to_string_lossy()),
-                    "conflict",
-                );
-            }
-            if let Some(h) = &content_hash {
-                let _ = cache.record_content(h, &dest.to_string_lossy());
-            }
-            if let Some((fp_key, q)) = &acoustic {
-                let _ = cache.upsert_acoustic(fp_key, &dest.to_string_lossy(), *q);
-            }
-            if let (Some(parent), Some(cover)) = (dest.parent(), &info.cover_art) {
-                coverart::write_album_cover(parent, cover);
-            }
+            record_stored_file(
+                cache,
+                file,
+                &source_str,
+                mtime,
+                size,
+                &dest,
+                "conflict",
+                content_hash.as_deref(),
+                acoustic.as_ref(),
+                replaced_dest.as_deref(),
+                info.cover_art.as_deref(),
+            );
             ProcessResult::ConflictResolved {
                 path: dest,
                 kept_bitrate: bitrate,
@@ -719,14 +683,45 @@ fn process_file(
     }
 }
 
-/// Décide si une entrée déjà vue en cache doit être skippée sans retraitement.
-/// - organized/conflict : toujours skip (le fichier est rangé).
-/// - unsorted : skip pendant `ttl_days`, ou toujours en mode `resume`.
-/// - autre (error, ...) : jamais skip (on retente).
-/// En mode `--move`, une source cachée « organized »/« conflict » dont la
-/// destination existe déjà est une **copie redondante** (issue d'un ancien run en
-/// mode copie) : elle doit partir à la corbeille pour que la source se vide.
-/// (Le hit cache exige source_path+mtime+size identiques → c'est bien le même fichier.)
+/// Met à jour tous les index du cache et écrit la pochette d'album après
+/// qu'un fichier a été rangé (copie ou remplacement de conflit).
+#[allow(clippy::too_many_arguments)]
+fn record_stored_file(
+    cache: &cache::Cache,
+    file: &std::path::Path,
+    source_str: &str,
+    mtime: Option<i64>,
+    size: i64,
+    dest: &std::path::Path,
+    status: &str,
+    content_hash: Option<&str>,
+    acoustic: Option<&(String, u32)>,
+    replaced_dest: Option<&str>,
+    cover_art: Option<&[u8]>,
+) {
+    let dest_str = dest.to_string_lossy();
+    if let Some(mt) = mtime {
+        let _ = cache.record_processed(source_str, mt, size, Some(&dest_str), status);
+    }
+    if let Some(h) = content_hash {
+        let _ = cache.record_content(h, &dest_str);
+    }
+    if let Some((fp_key, q)) = acoustic {
+        let _ = cache.upsert_acoustic(fp_key, &dest_str, *q);
+    }
+    if let Some(old) = replaced_dest {
+        let _ = cache.redirect_dest(old, &dest_str);
+    }
+    // Retri sur place : si la source était elle-même une destination
+    // enregistrée (renommage), toutes ses références suivent.
+    if file != dest {
+        let _ = cache.redirect_dest(source_str, &dest_str);
+    }
+    if let (Some(parent), Some(cover)) = (dest.parent(), cover_art) {
+        coverart::write_album_cover(parent, cover);
+    }
+}
+
 /// Un fichier déjà rangé au chemin `existing` est un doublon de `file`, sauf
 /// si c'est le même fichier (retri sur place : `--move` le supprimerait).
 fn is_content_duplicate(existing: &str, file: &std::path::Path) -> bool {
@@ -744,6 +739,10 @@ fn should_overwrite_tags(
     (fix_tags && confidence == crate::models::Confidence::High) || normalized
 }
 
+/// En mode `--move`, une source cachée « organized »/« conflict » dont la
+/// destination existe déjà est une **copie redondante** (issue d'un ancien run en
+/// mode copie) : elle doit partir à la corbeille pour que la source se vide.
+/// (Le hit cache exige source_path+mtime+size identiques → c'est bien le même fichier.)
 fn should_trash_redundant_source(status: &str, do_move: bool, dest_exists: bool) -> bool {
     do_move && dest_exists && matches!(status, "organized" | "conflict")
 }
@@ -768,6 +767,10 @@ fn quarantine_error(
         .map(|_| dest)
 }
 
+/// Décide si une entrée déjà vue en cache doit être skippée sans retraitement.
+/// - `organized` / `conflict` : toujours skip (le fichier est rangé).
+/// - `unsorted` : skip pendant `ttl_days`, ou toujours en mode `resume`.
+/// - autre (`error`, ...) : jamais skip (on retente).
 fn should_skip_cached(
     status: &str,
     age_secs: i64,

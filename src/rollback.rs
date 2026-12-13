@@ -34,15 +34,28 @@ pub enum RollbackAction {
     AlreadyGone,
     /// dest n'existe pas mais source existe : rien à faire côté FS, juste nettoyer le cache.
     DestMissing,
+    /// source et dest désignent le même fichier (retri sur place) : ne jamais supprimer,
+    /// uniquement nettoyer le cache.
+    SameFile,
 }
 
 /// Décide quoi faire pour une entrée donnée selon l'état actuel du filesystem.
 pub fn decide_action(entry: &ProcessedEntry) -> RollbackAction {
-    let src_exists = Path::new(&entry.source_path).exists();
-    let dst_exists = Path::new(&entry.dest_path).exists();
+    let src = Path::new(&entry.source_path);
+    let dst = Path::new(&entry.dest_path);
+    let src_exists = src.exists();
+    let dst_exists = dst.exists();
 
     match (src_exists, dst_exists) {
-        (true, true) => RollbackAction::DeleteDest,
+        (true, true) => {
+            if let (Ok(cs), Ok(cd)) = (src.canonicalize(), dst.canonicalize())
+                && cs == cd
+            {
+                RollbackAction::SameFile
+            } else {
+                RollbackAction::DeleteDest
+            }
+        }
         (false, true) => RollbackAction::MoveBack,
         (false, false) => RollbackAction::AlreadyGone,
         (true, false) => RollbackAction::DestMissing,
@@ -112,7 +125,9 @@ pub fn run(cache: &Cache, apply: bool) -> Result<RollbackSummary> {
                     if let Some(parent) = Path::new(&entry.source_path).parent() {
                         let _ = std::fs::create_dir_all(parent);
                     }
-                    if let Err(e) = std::fs::rename(&entry.dest_path, &entry.source_path) {
+                    if let Err(e) =
+                        move_back_file(Path::new(&entry.dest_path), Path::new(&entry.source_path))
+                    {
                         eprintln!("    {} {}", "✗".red().bold(), e);
                         summary.errors += 1;
                         continue;
@@ -120,6 +135,17 @@ pub fn run(cache: &Cache, apply: bool) -> Result<RollbackSummary> {
                     let _ = cache.delete_processed(&entry.source_path);
                 }
                 summary.moved_back += 1;
+            }
+            RollbackAction::SameFile => {
+                println!(
+                    "  {} {} (fichier sur place, nettoyage du cache uniquement)",
+                    "—".dimmed(),
+                    entry.dest_path
+                );
+                if apply {
+                    let _ = cache.delete_processed(&entry.source_path);
+                }
+                summary.cleaned += 1;
             }
             RollbackAction::AlreadyGone => {
                 println!(
@@ -161,6 +187,16 @@ pub fn run(cache: &Cache, apply: bool) -> Result<RollbackSummary> {
     }
 
     Ok(summary)
+}
+
+/// Déplace `from` vers `to` via rename(2), ou copy+delete en repli cross-FS.
+fn move_back_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    std::fs::copy(from, to)?;
+    std::fs::remove_file(from)?;
+    Ok(())
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -292,6 +328,47 @@ mod tests {
         assert_eq!(summary.moved_back, 1);
         assert!(src.exists(), "source restaurée");
         assert!(!dst.exists(), "dest disparue");
+        assert_eq!(cache.list_all_processed().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn test_decide_action_same_file_is_not_deleted() {
+        // Retri sur place : source == dest ne doit JAMAIS supprimer le fichier !
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("track.mp3");
+        fs::write(&file, b"audio").unwrap();
+        let entry = ProcessedEntry {
+            source_path: file.to_string_lossy().into_owned(),
+            dest_path: file.to_string_lossy().into_owned(),
+            status: "organized".into(),
+            last_seen: 0,
+        };
+        assert_eq!(decide_action(&entry), RollbackAction::SameFile);
+    }
+
+    #[test]
+    fn test_run_apply_same_file_preserves_file_and_cleans_cache() {
+        let dir = tempdir().unwrap();
+        let cache = Cache::open(dir.path()).unwrap();
+        let file = dir.path().join("track.mp3");
+        fs::write(&file, b"audio").unwrap();
+        cache
+            .record_processed(
+                file.to_str().unwrap(),
+                1,
+                5,
+                Some(file.to_str().unwrap()),
+                "organized",
+            )
+            .unwrap();
+
+        let summary = run(&cache, true).unwrap();
+        assert_eq!(summary.deleted, 0);
+        assert_eq!(summary.cleaned, 1);
+        assert!(
+            file.exists(),
+            "le fichier sur place ne doit JAMAIS être supprimé par rollback"
+        );
         assert_eq!(cache.list_all_processed().unwrap().len(), 0);
     }
 }

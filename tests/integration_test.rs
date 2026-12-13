@@ -1,9 +1,11 @@
 use std::process::Command;
 
+const BIN: &str = env!("CARGO_BIN_EXE_music-sorter");
+
 #[test]
 fn test_help_flag() {
-    let output = Command::new("cargo")
-        .args(["run", "--", "--help"])
+    let output = Command::new(BIN)
+        .arg("--help")
         .output()
         .expect("Impossible de lancer music-sorter");
 
@@ -21,10 +23,8 @@ fn test_empty_source_directory() {
     let dir = tempfile::TempDir::new().unwrap();
     let target = tempfile::TempDir::new().unwrap();
 
-    let output = Command::new("cargo")
+    let output = Command::new(BIN)
         .args([
-            "run",
-            "--",
             "--source",
             dir.path().to_str().unwrap(),
             "--target",
@@ -40,13 +40,8 @@ fn test_empty_source_directory() {
 
 #[test]
 fn test_nonexistent_source() {
-    let output = Command::new("cargo")
-        .args([
-            "run",
-            "--",
-            "--source",
-            "/tmp/nonexistent_music_sorter_test_xyz",
-        ])
+    let output = Command::new(BIN)
+        .args(["--source", "/tmp/nonexistent_music_sorter_test_xyz"])
         .output()
         .expect("Impossible de lancer music-sorter");
 
