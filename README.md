@@ -17,7 +17,7 @@
 [![Rust](https://img.shields.io/badge/Rust-1.85%2B-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Edition](https://img.shields.io/badge/edition-2024-blue)](https://doc.rust-lang.org/edition-guide/)
 [![Build](https://img.shields.io/badge/build-cargo-green?logo=rust)](https://doc.rust-lang.org/cargo/)
-[![Version](https://img.shields.io/badge/version-0.7.1-lightgrey)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.8.0-lightgrey)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-à%20définir-red)](#-licence)
 
 *Un binaire, zéro base de données externe, une bibliothèque impeccablement organisée.*
@@ -105,7 +105,7 @@ Les dossiers de service `_unsorted/`, `_review/` et `_errors/` ne sont jamais re
                         │  8. Copie/déplacement selon le template       │
                         └───────────────────┬─────────────────────────┘
                                             ▼
-   dossier destination  ──▶   Artiste - Année - Album/NN - Titre.ext
+   dossier destination  ──▶   Artiste/Année - Album/NN - Titre.ext
    (~/Music)                  _review/     (confiance faible)
                              _unsorted/    (non identifié)
                              _errors/      (fichier illisible ou en erreur)
@@ -200,8 +200,8 @@ cache_enabled      = true       # défaut : true
 api_cache_ttl_days = 30         # durée de vie du cache API (défaut : 30)
 
 # --- Organisation ---
-naming_template      = "{album_artist} - {year} - {album}/{track} - {title}"
-compilation_template = "{album_artist} - {year} - {album}/{track} - {artist} - {title}"
+naming_template      = "{album_artist}/{year} - {album}/{track} - {title}"
+compilation_template = "{album_artist}/{year} - {album}/{track} - {artist} - {title}"
 unsorted_ttl_days    = 30       # re-tente les _unsorted après ce délai
 quarantine_enabled   = true     # route les matchs faibles vers _review/
 dedup_enabled        = true     # détecte les doublons par hash de contenu
@@ -266,17 +266,17 @@ Le chemin de destination est piloté par un template. Séparateur `/` = sous-dos
 
 ```
 # Albums classiques (naming_template)
-{album_artist} - {year} - {album}/{track} - {title}
+{album_artist}/{year} - {album}/{track} - {title}
 
 # Compilations (compilation_template)
-{album_artist} - {year} - {album}/{track} - {artist} - {title}
+{album_artist}/{year} - {album}/{track} - {artist} - {title}
 ```
 
 **Exemples de templates :**
 
 ```toml
-# Par artiste puis album
-naming_template = "{artist}/{year} - {album}/{track} - {title}"
+# À plat (un dossier par album)
+naming_template = "{album_artist} - {year} - {album}/{track} - {title}"
 
 # Par genre
 naming_template = "{genre}/{artist}/{album}/{track} - {title}"
@@ -288,14 +288,16 @@ naming_template = "{genre}/{artist}/{album}/{track} - {title}"
 
 ```
 ~/Music/
-├── Daft Punk - 2001 - Discovery/
-│   ├── cover.jpg
-│   ├── 01 - One More Time.mp3
-│   └── 02 - Aerodynamic.mp3
-├── Various Artists - 2009 - Warp20 (Chosen)/
-│   └── 03 - Boards of Canada - Roygbiv.flac
+├── Daft Punk/
+│   └── 2001 - Discovery/
+│       ├── cover.jpg
+│       ├── 01 - One More Time.mp3
+│       └── 02 - Aerodynamic.mp3
+├── Various Artists/
+│   └── 2009 - Warp20 (Chosen)/
+│       └── 03 - Boards of Canada - Roygbiv.flac
 ├── _review/                      # 🚧 matchs de faible confiance à valider
-│   └── Artiste incertain - 2019 - Album/…
+│   └── Artiste incertain/2019 - Album/…
 ├── _unsorted/                    # ⚠️ non identifiés (arborescence source préservée)
 │   └── best of 2024/disc 1/unknown.mp3
 ├── _errors/                      # ❌ fichiers illisibles/corrompus isolés en --move

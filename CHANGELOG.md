@@ -5,6 +5,20 @@ Toutes les modifications notables de ce projet sont documentées dans ce fichier
 Le format s'inspire de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/)
 et le projet suit le [versionnage sémantique](https://semver.org/lang/fr/).
 
+## 0.8.0 — 2026-12-13 · « Arborescence Artiste / Année - Album »
+
+### Modifié
+- **Template par défaut hiérarchique** : les fichiers sont désormais rangés par
+  défaut dans `Artiste/Année - Album/NN - Titre.ext`
+  (`{album_artist}/{year} - {album}/{track} - {title}`) et
+  `Various Artists/Année - Album/NN - Artiste - Titre.ext` pour les compilations.
+- **Réutilisation de dossiers insensible à la casse à chaque niveau** :
+  `build_destination_path_with_template` résout désormais tous les dossiers
+  parents (artiste **et** album) plutôt que le premier niveau seul.
+- **Heuristique dossier parent (`tags::parse_folder_metadata`)** : reconnaît
+  désormais le format imbriqué `Artiste/Année - Album/piste.ext` sans prendre
+  l'année pour le nom d'artiste.
+
 ## 0.7.1 — 2026-12-13 · « Audit, robustesse & TLS pur Rust »
 
 ### Corrigé

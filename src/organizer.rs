@@ -54,15 +54,15 @@ fn resolve_existing_folder(target: &Path, proposed: &str) -> String {
     proposed.to_string()
 }
 
-/// Template de nommage par défaut. Placeholders : {artist} {album} {title}
-/// {year} {track} {genre}. Les segments sont séparés par `/` (dossiers) ;
+/// Template de nommage par défaut. Placeholders : {artist} {album_artist} {album}
+/// {title} {year} {track} {genre}. Les segments sont séparés par `/` (dossiers) ;
 /// un segment dont un token est vide voit ses ` - ` superflus collapsés.
-pub const DEFAULT_TEMPLATE: &str = "{album_artist} - {year} - {album}/{track} - {title}";
+pub const DEFAULT_TEMPLATE: &str = "{album_artist}/{year} - {album}/{track} - {title}";
 
 /// Template appliqué aux compilations : le dossier utilise l'album-artist
 /// (« Various Artists ») et le nom de fichier inclut l'artiste de piste.
 pub const COMPILATION_TEMPLATE: &str =
-    "{album_artist} - {year} - {album}/{track} - {artist} - {title}";
+    "{album_artist}/{year} - {album}/{track} - {artist} - {title}";
 
 /// Substitue un token par sa valeur dans `info`. {track} est zero-paddé sur 2.
 fn token_value(token: &str, info: &TrackInfo) -> String {
@@ -175,15 +175,19 @@ pub fn build_destination_path_with_template(
             .join(relative_to_source(original_path, source_root));
     }
 
-    // Rend le chemin relatif via le template, puis réutilise un dossier
-    // existant si seule la casse du premier composant (dossier) diffère.
+    // Rend le chemin relatif via le template, puis réutilise les dossiers
+    // existants à chaque niveau si seule la casse diffère.
     let relative = render_relative_path(template, info, ext);
-    let mut components = relative.components();
-    if let Some(first) = components.next() {
-        let first_str = first.as_os_str().to_string_lossy();
-        let resolved_first = resolve_existing_folder(target, &first_str);
-        let rest: PathBuf = components.collect();
-        return target.join(resolved_first).join(rest);
+    let components: Vec<_> = relative.components().collect();
+    if components.len() >= 2 {
+        let mut current = target.to_path_buf();
+        for comp in &components[..components.len() - 1] {
+            let name = comp.as_os_str().to_string_lossy();
+            let resolved = resolve_existing_folder(&current, &name);
+            current.push(resolved);
+        }
+        current.push(components[components.len() - 1].as_os_str());
+        return current;
     }
 
     target.join(relative)
@@ -400,9 +404,7 @@ mod tests {
 
         assert_eq!(
             result,
-            Path::new(
-                "/home/user/Music/Boards of Canada - 2002 - Geogaddi/02 - Music Is Math.flac"
-            )
+            Path::new("/home/user/Music/Boards of Canada/2002 - Geogaddi/02 - Music Is Math.flac")
         );
     }
 
@@ -422,7 +424,7 @@ mod tests {
 
         let result = build_destination_path(target, &info, original, source);
 
-        assert_eq!(result, Path::new("/music/BoC - Geogaddi/Track.mp3"));
+        assert_eq!(result, Path::new("/music/BoC/Geogaddi/Track.mp3"));
     }
 
     #[test]
@@ -441,7 +443,7 @@ mod tests {
 
         let result = build_destination_path(target, &info, original, source);
 
-        assert_eq!(result, Path::new("/music/Artist - 2020 - Album/Title.ogg"));
+        assert_eq!(result, Path::new("/music/Artist/2020 - Album/Title.ogg"));
     }
 
     #[test]
@@ -488,13 +490,13 @@ mod tests {
         let dir = tempdir().unwrap();
         let target = dir.path();
 
-        // Créer un dossier existant avec "Boards Of Canada"
-        std::fs::create_dir_all(target.join("Boards Of Canada - 2002 - Geogaddi")).unwrap();
+        // Créer un dossier existant avec "Boards Of Canada/2002 - Geogaddi"
+        std::fs::create_dir_all(target.join("Boards Of Canada/2002 - Geogaddi")).unwrap();
 
-        // Un fichier avec "Boards of Canada" (o minuscule) doit réutiliser le dossier existant
+        // Un fichier avec "Boards of Canada" et "geogaddi" doit réutiliser les deux dossiers existants
         let info = TrackInfo {
             artist: Some("Boards of Canada".into()),
-            album: Some("Geogaddi".into()),
+            album: Some("geogaddi".into()),
             title: Some("Music Is Math".into()),
             year: Some(2002),
             track_number: Some(2),
@@ -510,7 +512,7 @@ mod tests {
 
         assert_eq!(
             result,
-            target.join("Boards Of Canada - 2002 - Geogaddi/02 - Music Is Math.flac")
+            target.join("Boards Of Canada/2002 - Geogaddi/02 - Music Is Math.flac")
         );
     }
 
@@ -591,7 +593,7 @@ mod tests {
             ..Default::default()
         };
         let rel = render_relative_path(DEFAULT_TEMPLATE, &info, "mp3");
-        assert_eq!(rel, Path::new("Album Artist - 2020 - Album/01 - Title.mp3"));
+        assert_eq!(rel, Path::new("Album Artist/2020 - Album/01 - Title.mp3"));
     }
 
     #[test]
@@ -609,7 +611,7 @@ mod tests {
         let rel = render_relative_path(COMPILATION_TEMPLATE, &info, "mp3");
         assert_eq!(
             rel,
-            Path::new("Various Artists - 1999 - Warp10/03 - Aphex Twin - Windowlicker.mp3")
+            Path::new("Various Artists/1999 - Warp10/03 - Aphex Twin - Windowlicker.mp3")
         );
     }
 
@@ -624,7 +626,7 @@ mod tests {
             ..Default::default()
         };
         let rel = render_relative_path(DEFAULT_TEMPLATE, &info, "mp3");
-        assert_eq!(rel, Path::new("Solo - 2020 - Album/01 - Title.mp3"));
+        assert_eq!(rel, Path::new("Solo/2020 - Album/01 - Title.mp3"));
     }
 
     #[test]
@@ -692,7 +694,7 @@ mod tests {
         let rel = render_relative_path(DEFAULT_TEMPLATE, &info, "flac");
         assert_eq!(
             rel,
-            Path::new("Boards of Canada - 2002 - Geogaddi/02 - Music Is Math.flac")
+            Path::new("Boards of Canada/2002 - Geogaddi/02 - Music Is Math.flac")
         );
     }
 
@@ -707,7 +709,7 @@ mod tests {
             ..Default::default()
         };
         let rel = render_relative_path(DEFAULT_TEMPLATE, &info, "mp3");
-        assert_eq!(rel, Path::new("BoC - Geogaddi/Track.mp3"));
+        assert_eq!(rel, Path::new("BoC/Geogaddi/Track.mp3"));
     }
 
     #[test]
@@ -721,7 +723,7 @@ mod tests {
             ..Default::default()
         };
         let rel = render_relative_path(DEFAULT_TEMPLATE, &info, "ogg");
-        assert_eq!(rel, Path::new("Artist - 2020 - Album/Title.ogg"));
+        assert_eq!(rel, Path::new("Artist/2020 - Album/Title.ogg"));
     }
 
     #[test]
@@ -753,10 +755,7 @@ mod tests {
             ..Default::default()
         };
         let rel = render_relative_path(DEFAULT_TEMPLATE, &info, "mp3");
-        assert_eq!(
-            rel,
-            Path::new("AC_DC - 1980 - Back_ In Black/01 - T_N_T.mp3")
-        );
+        assert_eq!(rel, Path::new("AC_DC/1980 - Back_ In Black/01 - T_N_T.mp3"));
     }
 
     #[test]
