@@ -249,13 +249,28 @@ pub fn parse_folder_metadata(path: &Path) -> (Option<String>, Option<u32>, Optio
         }
     }
 
-    // Pattern 2 : « Artist - Album » (un seul séparateur ` - `)
+    // Pattern 2 : « Artist/Year - Album » (parent = "YYYY - Album", grand-parent = "Artist")
+    // ou « Artist - Album » (un seul séparateur ` - `).
     let pair: Vec<&str> = parent_name.splitn(2, " - ").collect();
     if pair.len() == 2 {
-        let artist = pair[0].trim().to_string();
-        let album = pair[1].trim().to_string();
-        if !artist.is_empty() && !album.is_empty() {
-            return (Some(artist), None, Some(album));
+        let left = pair[0].trim();
+        let right = pair[1].trim();
+        if let Ok(year) = left.parse::<u32>()
+            && (1900..=2100).contains(&year)
+            && !right.is_empty()
+        {
+            let artist = path
+                .parent()
+                .and_then(|p| p.parent())
+                .and_then(|gp| gp.file_name())
+                .and_then(|n| n.to_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.starts_with('_') && !s.starts_with('.'))
+                .map(String::from);
+            return (artist, Some(year), Some(right.to_string()));
+        }
+        if !left.is_empty() && !right.is_empty() {
+            return (Some(left.to_string()), None, Some(right.to_string()));
         }
     }
 
@@ -429,5 +444,16 @@ mod tests {
         assert_eq!(a, Some("Artist".into()));
         assert_eq!(y, None);
         assert_eq!(al, Some("999 - Album".into()));
+    }
+
+    #[test]
+    fn test_parse_folder_nested_artist_slash_year_album() {
+        // Nouveau layout par défaut : « Artist/Year - Album/track.mp3 »
+        let (a, y, al) = parse_folder_metadata(Path::new(
+            "/music/Boards of Canada/2002 - Geogaddi/01 - Track.mp3",
+        ));
+        assert_eq!(a, Some("Boards of Canada".into()));
+        assert_eq!(y, Some(2002));
+        assert_eq!(al, Some("Geogaddi".into()));
     }
 }
